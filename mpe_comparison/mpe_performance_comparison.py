@@ -43,6 +43,8 @@ def run_mpe_simple_spread(n_envs: int, n_steps: int):
     simple_shared_action = [0, 1, 0, 0, 0]
 
     [env.reset() for env in envs]
+    # 论文图 3 比较 simple_spread 的仿真耗时，计时从重置后开始，包含动作构造和环境推进。
+    # MPE 为每局创建独立对象，运行 T 步、B 个环境需要在 Python 中调用 B × T 次 step。
     init_time = time.time()
 
     for _ in range(n_steps):
@@ -73,6 +75,8 @@ def run_vmas_simple_spread(n_envs: int, n_steps: int, device: str):
     env.reset()
     init_time = time.time()
 
+    # VMAS 为每个智能体构造 [B, 1] 的离散动作张量，一次 step 同时推进 B 局。
+    # 时间上相邻两步仍有状态依赖，因此这里保留 T 次循环。
     for _ in range(n_steps):
         actions = []
         for _ in range(n_agents):
@@ -146,6 +150,7 @@ def run_comparison(vmas_device: str, n_steps: int = 100):
     figure_name = f"VMAS_vs_MPE_{n_steps}_steps_{device_name.lower().replace(' ','_')}"
     figure_name_pkl = figure_name + f"_range_{low}_{high}_num_{num}"
 
+    # 若设备名和采样配置对应的结果已缓存，下面直接用历史数据绘图，跳过本次计时。
     evaluation = load_pickled_evaluation(figure_name_pkl)
     if evaluation is None:
         for n_envs in list_n_envs:

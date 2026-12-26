@@ -11,6 +11,7 @@ from vmas.simulator.utils import TorchUtils
 
 
 def _get_inner_point_box(outside_point, surface_point, box_pos):
+    # 将箱心相对接触点的位移投影到接触方向上，得到用于计算斥力的内点和偏移距离。
     v = surface_point - outside_point
     u = box_pos - surface_point
     v_norm = torch.linalg.vector_norm(v, dim=-1).unsqueeze(-1)
@@ -285,6 +286,7 @@ def _get_closest_point_box(box_pos, box_rot, box_width, box_length, test_point_p
         device=box_pos.device,
         dtype=torch.float32,
     )
+    # 四条边各给出一个候选点。逐边比较时，掩码让不同环境中的球能分别选中不同的边。
     for p in closest_points:
         d = torch.linalg.vector_norm(test_point_pos - p, dim=-1)
         is_closest = d < distance
@@ -414,6 +416,8 @@ def _get_closest_point_line(
     # Get distance between line and sphere
     delta_pos = line_pos - test_point_pos
     # Dot product of distance and line vector
+    # 点积给出沿杆方向的有符号投影。默认把投影长度限制在半杆长以内，
+    # 这样垂足落在杆外时，最近点就是相应的端点。箱子的四条边也复用这段计算。
     dot_p = (delta_pos * rotated_vector).sum(-1).unsqueeze(-1)
     # Coordinates of the closes point
     sign = torch.sign(dot_p)

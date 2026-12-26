@@ -58,6 +58,7 @@ class Lidar(Sensor):
         render: bool = True,
     ):
         super().__init__(world)
+        # 扫描整圈时首尾方向重合，多取一个角度再去掉末项，避免重复测量同一方向。
         if (angle_start - angle_end) % (torch.pi * 2) < 1e-5:
             angles = torch.linspace(
                 angle_start, angle_end, n_rays + 1, device=self._world.device
@@ -113,6 +114,8 @@ class Lidar(Sensor):
             measurement = torch.stack(dists, dim=1)
 
         else:
+            # [环境数, 1] 的朝向加到每条射线的相对角度上，一次得到整批环境的世界坐标方向。
+            # 场景可把返回的 [环境数, 射线数] 距离读数拼进智能体的观测。
             measurement = self._world.cast_rays(
                 self.agent,
                 self._angles + self.agent.state.rot,

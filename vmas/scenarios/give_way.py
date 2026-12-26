@@ -140,6 +140,8 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world_at(self, env_index: int = None):
+        # 论文图 1(d) 的两个智能体从走廊两端出发，目标在对面。狭窄处无法并排通过，
+        # 需要一个智能体先进入侧面的避让区，另一个趁机通过。
         self.world.agents[0].set_pos(
             torch.tensor(
                 [-(self.scenario_length / 2 - self.agent_dist_from_wall), 0.0],
@@ -211,6 +213,7 @@ class Scenario(BaseScenario):
 
     def process_action(self, agent: Agent):
         if self.use_velocity_controller:
+            # 这里策略给出期望速度。队列模拟 dt_delay 步延迟，控制器再将速度误差转换为力。
             # Use queue for delay
             agent.input_queue.append(agent.action.u.clone())
             agent.action.u = agent.input_queue.pop(0)
@@ -251,6 +254,7 @@ class Scenario(BaseScenario):
             )
             self.blue_on_goal = self.blue_distance < blue_agent.goal.shape.radius
             self.green_on_goal = self.green_distance < green_agent.goal.shape.radius
+            # 本步两者都在各自目标内才算完成。先到的一方如果又离开，就无法得到此时的完成奖励。
             self.goal_reached = self.green_on_goal * self.blue_on_goal
 
             green_shaping = self.green_distance * self.pos_shaping_factor
@@ -261,6 +265,7 @@ class Scenario(BaseScenario):
             self.blue_rew = blue_agent.shaping - blue_shaping
             blue_agent.shaping = blue_shaping
 
+            # 队伍共享两者的距离进度，给同伴让路造成的暂时后退可以由同伴的前进抵消。
             self.pos_rew += self.blue_rew
             self.pos_rew += self.green_rew
 
@@ -313,6 +318,7 @@ class Scenario(BaseScenario):
             agent.state.pos,
             agent.state.vel,
         ]
+        # 默认只看到自己的位置和速度。开启此选项后，策略还能根据两者的相对位置决定何时让路。
         if self.observe_rel_pos:
             observations += rel
 

@@ -59,6 +59,7 @@ class Scenario(BaseScenario):
         world.add_landmark(self.package)
         # Add landmarks
 
+        # 论文图 1(c) 中的托杆既能平移又能转动。若合力矩使杆倾斜，包裹就可能沿杆滑落。
         self.line = Landmark(
             name="line",
             shape=Line(length=self.line_length),
@@ -124,6 +125,7 @@ class Scenario(BaseScenario):
             ],
             dim=1,
         )
+        # 以杆中心为原点放置包裹。水平采样在两端各留一个球半径，竖直偏移让球底刚好贴着杆。
         package_rel_pos = torch.cat(
             [
                 torch.zeros(
@@ -152,6 +154,7 @@ class Scenario(BaseScenario):
             dim=1,
         )
 
+        # 智能体在杆下等距排列，包裹偏向一端时，各支撑点需要协调出力以抵消偏载产生的力矩。
         for i, agent in enumerate(self.world.agents):
             agent.set_pos(
                 line_pos
@@ -199,6 +202,7 @@ class Scenario(BaseScenario):
             batch_index=env_index,
         )
         self.compute_on_the_ground()
+        # 局部重置只重写对应环境的距离基准，其他环境下一步仍用各自的历史距离计算奖励。
         if env_index is None:
             self.global_shaping = (
                 torch.linalg.vector_norm(
@@ -232,8 +236,10 @@ class Scenario(BaseScenario):
                 self.package.state.pos - self.package.goal.state.pos, dim=1
             )
 
+            # 杆或包裹触地时扣 10 分，最后一步仍叠加距离奖励。两项可在 info 中分开查看。
             self.ground_rew[self.on_the_ground] = self.fall_reward
 
+            # 用前后两步的距离差奖励靠近目标的动作，所有智能体共享这份进度奖励。
             global_shaping = self.package_dist * self.shaping_factor
             self.pos_rew = self.global_shaping - global_shaping
             self.global_shaping = global_shaping
@@ -242,10 +248,12 @@ class Scenario(BaseScenario):
 
     def observation(self, agent: Agent):
         # get positions of all entities in this agent's reference frame
+        # 论文第 6 节讨论了这里的全局信息。每个智能体都能获知包裹、目标和托杆的状态。
         return torch.cat(
             [
                 agent.state.pos,
                 agent.state.vel,
+                # 三个位移依次从包裹指向自身、杆中心指向自身、目标指向包裹。
                 agent.state.pos - self.package.state.pos,
                 agent.state.pos - self.line.state.pos,
                 self.package.state.pos - self.package.goal.state.pos,
@@ -258,6 +266,7 @@ class Scenario(BaseScenario):
         )
 
     def done(self):
+        # 布尔张量相加表示逐环境取“或”。触地失败和包裹到达目标都会结束本局。
         return self.on_the_ground + self.world.is_overlapping(
             self.package, self.package.goal
         )
@@ -278,6 +287,7 @@ class HeuristicPolicy(BaseHeuristicPolicy):
         y_distance_ge_0 = dist_package_goal[:, Y] >= 0
 
         if self.continuous_actions:
+            # 包裹低于目标时才向上推。连续动作基线不纠正水平偏差，也不根据杆角度调平。
             action_agent = torch.clamp(
                 torch.stack(
                     [
@@ -291,6 +301,8 @@ class HeuristicPolicy(BaseHeuristicPolicy):
             )
             action_agent[:, Y][y_distance_ge_0] = 0
         else:
+            # 注意本版 Environment._set_action 的默认离散编码。编号 4 拆成 [1, 1]，
+            # 对应 x、y 两轴的负向控制，与上面连续分支的向上推力不同。
             action_agent = torch.full((batch_dim,), 4, device=observation.device)
             action_agent[y_distance_ge_0] = 0
         return action_agent

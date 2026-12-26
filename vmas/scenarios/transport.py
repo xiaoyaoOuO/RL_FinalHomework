@@ -53,6 +53,7 @@ class Scenario(BaseScenario):
         )
         world.add_landmark(goal)
         self.packages = []
+        # 论文图 1(a) 中，智能体靠碰撞推箱。箱子越重，产生相同加速度所需的合力就越大。
         for i in range(self.n_packages):
             package = Landmark(
                 name=f"package {i}",
@@ -84,10 +85,12 @@ class Scenario(BaseScenario):
                 self.world_semidim,
             ),
         )
+        # 把已占用的位置排成 [环境数, 智能体数, 2]，后续采样的目标和箱子要避开这些位置。
         agent_occupied_positions = torch.stack(
             [agent.state.pos for agent in self.world.agents], dim=1
         )
         if env_index is not None:
+            # 只重置一局时也保留长度为 1 的环境轴，沿用同一套批量距离计算。
             agent_occupied_positions = agent_occupied_positions[env_index].unsqueeze(0)
 
         goal = self.world.landmarks[0]
@@ -113,6 +116,7 @@ class Scenario(BaseScenario):
         for package in self.packages:
             package.on_goal = self.world.is_overlapping(package, package.goal)
 
+            # 用本局初始距离作为奖励基准，避免第一步误用上一局的末尾距离。
             if env_index is None:
                 package.global_shaping = (
                     torch.linalg.vector_norm(
@@ -129,6 +133,7 @@ class Scenario(BaseScenario):
                 )
 
     def reward(self, agent: Agent):
+        # 每步只在查询首个智能体时更新距离基准，否则后续智能体算出的距离差会变成 0。
         is_first = agent == self.world.agents[0]
 
         if is_first:
@@ -154,6 +159,8 @@ class Scenario(BaseScenario):
                     dtype=torch.float32,
                 )
 
+                # 未到达的箱子按距离缩短量计分。例如从 0.60 降到 0.58，团队得 2 分。
+                # 刚与目标重叠的箱子也会被掩码排除，但仍更新距离，供它再次离开时使用。
                 package_shaping = package.dist_to_goal * self.shaping_factor
                 self.rew[~package.on_goal] += (
                     package.global_shaping[~package.on_goal]
@@ -167,6 +174,7 @@ class Scenario(BaseScenario):
         # get positions of all entities in this agent's reference frame
         package_obs = []
         for package in self.packages:
+            # 每箱贡献 7 维观测。两个位移分别从目标和自身指向箱子，后接箱速和到达标记。
             package_obs.append(package.state.pos - package.goal.state.pos)
             package_obs.append(package.state.pos - agent.state.pos)
             package_obs.append(package.state.vel)
@@ -182,6 +190,7 @@ class Scenario(BaseScenario):
         )
 
     def done(self):
+        # 只沿箱子维度取“全部满足”，每个环境独立判断所有箱子是否同时到达。
         return torch.all(
             torch.stack(
                 [package.on_goal for package in self.packages],
@@ -211,6 +220,7 @@ class HeuristicPolicy(BaseHeuristicPolicy):
         self.device = observation.device
         agent_pos = observation[:, :2]
         # agent_vel = observation[:, 2:4]
+        # 这条启发式基线只读取第一个箱子的相对位置，反推出它和目标的世界坐标。
         package_pos = observation[:, 6:8] + agent_pos
         goal_pos = -observation[:, 4:6] + package_pos
         # control = self.get_action(goal_pos, curr_pos=agent_pos, curr_vel=agent_vel)
@@ -222,6 +232,7 @@ class HeuristicPolicy(BaseHeuristicPolicy):
         package_disp = goal_pos - package_pos
         ball_dist = package_disp.norm(dim=-1)
         direction = package_disp / ball_dist[:, None]
+        # 从箱子背向目标的一侧接近，接触时的期望速度则朝向目标。
         hit_pos = package_pos - direction * (self.package_radius + self.agent_radius)
         hit_vel = direction * self.hit_vel_mag
         start_vel = self.get_start_vel(
@@ -325,6 +336,8 @@ class HeuristicPolicy(BaseHeuristicPolicy):
                 target_pos, target_vel, start_pos, self.start_vel_mag * 2
             )
 
+        # 用起点和接触点的位置、切向速度确定三次 Hermite 曲线。零阶求位置，一阶求切向速度。
+        # 默认 lookahead 为 0，每步重新规划后只取曲线起点，此时位置误差为零。
         u_start = torch.ones(curr_pos.shape[0], device=self.device) * self.lookahead
         des_curr_pos = self.hermite(
             start_pos,

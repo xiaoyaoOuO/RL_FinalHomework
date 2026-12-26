@@ -28,6 +28,7 @@ class Scenario(BaseScenario):
             agent = Agent(name=f"agent_{i}", u_multiplier=0.6, shape=Sphere(0.03))
             world.add_agent(agent)
         # Add landmarks
+        # 论文图 1(b) 的杆只能绕原点转动。在两端沿相反的切向推，力矩会同向叠加。
         self.line = Landmark(
             name="line",
             collide=True,
@@ -66,6 +67,7 @@ class Scenario(BaseScenario):
                 batch_index=env_index,
             )
 
+        # 杆转过 π 后几何形状重合，因此在宽度为 π 的区间采样即可覆盖所有朝向。
         self.line.set_rot(
             torch.zeros(
                 (1, 1) if env_index is not None else (self.world.batch_dim, 1),
@@ -82,11 +84,15 @@ class Scenario(BaseScenario):
         is_first = agent == self.world.agents[0]
 
         if is_first:
+            # 内层绝对值忽略旋转方向，外层绝对值同时惩罚过快和过慢。转速达标时团队奖励为 0。
             self.rew = (self.line.state.ang_vel.abs() - self.desired_velocity).abs()
 
+        # 这里保留了角速度的末维，单个智能体的奖励形状为 [环境数, 1]。
+        # 达标后还要保持转速。基类的 done 始终返回 False，可用 max_steps 截断回合。
         return -self.rew
 
     def observation(self, agent: Agent):
+        # 杆中心固定在原点，两端坐标互为相反数。减去智能体位置后就能得到指向各端点的向量。
         line_end_1 = torch.cat(
             [
                 (self.line_length / 2) * torch.cos(self.line.state.rot),
@@ -122,6 +128,8 @@ class HeuristicPolicy(BaseHeuristicPolicy):
 
         pos_end2 = pos_end2_agent + pos_agent
 
+        # 启发式策略把端点绕原点逆时针旋转 45°，让智能体朝这个虚拟目标施力。
+        # 这条规则只依赖几何位置，没有根据转速误差调节推力。
         pos_end2_shifted = TorchUtils.rotate_vector(
             pos_end2,
             torch.tensor(torch.pi / 4, device=observation.device).expand(

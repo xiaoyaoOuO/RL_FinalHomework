@@ -36,6 +36,9 @@ vmas_device = "cpu"  # or cuda
 
 
 def env_creator(config: Dict):
+    # 这里把整队视为一个智能体，用联合观测生成联合动作，对应论文第 6 节的 CPPO 思路。
+    # 论文中的 MAPPO 和 IPPO 都用各自的观测选动作。训练时，MAPPO 的价值网络看全队观测，
+    # IPPO 的价值网络只看单个智能体的观测，不同智能体共享网络参数。
     env = make_env(
         scenario=config["scenario_name"],
         num_envs=config["num_envs"],
@@ -85,6 +88,7 @@ class EvaluationCallbacks(DefaultCallbacks):
         for a_key in info.keys():
             for b_key in info[a_key]:
                 metric = np.array(episode.user_data[f"{a_key}/{b_key}"])
+                # 例如 Balance 将靠近目标的奖励和触地惩罚分开累计，便于解释总回报变化的原因。
                 episode.custom_metrics[f"{a_key}/{b_key}"] = np.sum(metric).item()
 
 
@@ -127,6 +131,7 @@ def train():
         (RLLIB_NUM_GPUS - num_gpus) / (num_workers + 1) if vmas_device == "cuda" else 0
     )
 
+    # 论文图 4 统计 400 轮训练、10 个随机种子的结果。这里的示例设为 5000 轮、单个种子。
     tune.run(
         PPOTrainer,
         stop={"training_iteration": 5000},
@@ -151,8 +156,11 @@ def train():
             "vf_loss_coeff": 1,
             "vf_clip_param": float("inf"),
             "entropy_coeff": 0,
+            # 5 个采样进程 × 每进程 96 个并行环境 × 每环境采样 125 步 = 每轮 60000 次环境交互。
+            # 同一局的智能体同时行动，统计环境步数时无需再乘智能体数量。
             "train_batch_size": 60000,
             "rollout_fragment_length": 125,
+            # PPO 将本轮采集的数据切成小批量，重复优化 40 遍后再用更新的策略采样。
             "sgd_minibatch_size": 4096,
             "num_sgd_iter": 40,
             "num_gpus": num_gpus,
@@ -163,6 +171,7 @@ def train():
             "gamma": 0.99,
             "use_gae": True,
             "use_critic": True,
+            # 采满一段轨迹即可交给训练端，片段边界可能落在一个尚未结束的回合中间。
             "batch_mode": "truncate_episodes",
             "env_config": {
                 "device": vmas_device,

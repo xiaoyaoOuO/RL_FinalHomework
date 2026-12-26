@@ -302,6 +302,8 @@ class EntityState(TorchVectorizedObject):
                 self.__setattr__(attr_name, attr.detach())
 
     def _spawn(self, dim_c: int, dim_p: int):
+        # 论文第 3 节的实体状态。对同一个实体，B 行分别存放它在 B 个环境中的状态。
+        # 平面位置和速度各占 [B, 2]，绕平面法线的角度和角速度各占 [B, 1]。
         self.pos = torch.zeros(
             self.batch_dim, dim_p, device=self.device, dtype=torch.float32
         )
@@ -750,6 +752,7 @@ class Entity(TorchVectorizedObject, Observable, ABC):
         ), f"Tried to set property of {self.name} without adding it to the world"
         self._check_batch_index(batch_index)
         new = new.to(self.device)
+        # 整批赋值时可以给每局不同的初值，也可以把同一初值复制 B 次。指定索引时只写对应行。
         if batch_index is None:
             if len(new.shape) > 1 and new.shape[0] == self.batch_dim:
                 prop.fset(entity, new)
@@ -1782,6 +1785,7 @@ class World(TorchVectorizedObject):
             )
             dists = torch.cat([dists, dist_lines.transpose(-1, -2)], dim=-1)
 
+        # 沿候选物体维取最近交点，保留环境和射线两维。未命中时，初始的最大量程就是读数。
         dist, _ = torch.min(dists, dim=-1)
         return dist
 
@@ -1972,6 +1976,8 @@ class World(TorchVectorizedObject):
     def step(self):
         self.entity_index_map = {e: i for i, e in enumerate(self.entities)}
 
+        # 一次策略决策覆盖 dt。每个物理子步只推进 dt / substeps，
+        # 沿用本步动作，但要根据最新位置重新计算接触力，不能把上一子步的合力累加进来。
         for substep in range(self._substeps):
             self.forces_dict = {
                 e: torch.zeros(
@@ -2003,6 +2009,8 @@ class World(TorchVectorizedObject):
                 # apply gravity
                 self._apply_gravity(entity)
 
+            # 此时已有控制力、摩擦力和重力。再加上碰撞与关节作用，才得到积分所需的合力和合力矩。
+            # 先算完所有实体间的相互作用，再统一更新状态，保证接触双方使用同一时刻的位置。
             self._apply_vectorized_enviornment_force()
 
             for entity in self.entities:
@@ -2102,6 +2110,8 @@ class World(TorchVectorizedObject):
             )
 
     def _apply_vectorized_enviornment_force(self):
+        # 每对实体只算一次，反作用力由同一次计算给出。按形状组合分组后，
+        # 同组可以共用一个求接触点的算法，同时处理多个环境和多对实体。
         s_s = []
         l_s = []
         b_s = []
@@ -2189,6 +2199,7 @@ class World(TorchVectorizedObject):
         self._box_box_vectorized_collision(b_b)
 
     def update_env_forces(self, entity_a, f_a, t_a, entity_b, f_b, t_b):
+        # 平移和转动分别受控。Transport 的箱子只平移，Wheel 的杆只转动，Balance 的杆两者都能做。
         if entity_a.movable:
             self.forces_dict[entity_a] = self.forces_dict[entity_a] + f_a
         if entity_a.rotatable:
@@ -2248,6 +2259,7 @@ class World(TorchVectorizedObject):
             rotate = rotate_prior.unsqueeze(0).expand(self.batch_dim, -1).unsqueeze(-1)
             joint_rot = torch.stack(joint_rot, dim=-2)
 
+            # 碰撞只需阻止穿透，关节还要维持锚点间距。间距过大时拉近，过小时推开。
             (force_a_attractive, force_b_attractive,) = self._get_constraint_forces(
                 pos_joint_a,
                 pos_joint_b,
@@ -2303,6 +2315,8 @@ class World(TorchVectorizedObject):
                 radius_s_a.append(torch.tensor(s_a.shape.radius, device=self.device))
                 radius_s_b.append(torch.tensor(s_b.shape.radius, device=self.device))
 
+            # P 对球的坐标从 P 个 [B, 2] 堆成 [B, P, 2]。半径跨环境共享，
+            # 扩展成 [B, P] 后，每对球用各自的半径之和作为接触距离。
             pos_s_a = torch.stack(pos_s_a, dim=-2)
             pos_s_b = torch.stack(pos_s_b, dim=-2)
             radius_s_a = (
@@ -2328,6 +2342,7 @@ class World(TorchVectorizedObject):
                 force_multiplier=self._collision_force,
             )
 
+            # force_a[:, i] 取出第 i 对球在所有环境中的力。同一实体可能参与多对碰撞，需逐对累加。
             for i, (entity_a, entity_b) in enumerate(s_s):
                 self.update_env_forces(
                     entity_a,
@@ -2378,6 +2393,8 @@ class World(TorchVectorizedObject):
                 dist_min=radius_s + LINE_MIN_DIST,
                 force_multiplier=self._collision_force,
             )
+            # 式 (3) 中的 r 从杆中心指向接触点。二维力矩为 r_x F_y − r_y F_x，
+            # 所以同样大小的垂直推力作用在杆端比作用在中心更容易让杆转动。
             r = closest_point - pos_l
             torque_line = TorchUtils.compute_torque(force_line, r)
 
@@ -2520,6 +2537,8 @@ class World(TorchVectorizedObject):
                 pos_sphere,
             )
 
+            # 实心箱把计算斥力的参考点从表面向内移，并把接触阈值增大相同距离 d。
+            # 这样球心略微穿过表面时仍能受到向外的力，计算力矩时仍用表面接触点。
             inner_point_box = closest_point_box
             d = torch.zeros_like(radius_sphere, device=self.device, dtype=torch.float)
             if not_hollow_box_prior.any():
@@ -2794,6 +2813,7 @@ class World(TorchVectorizedObject):
             return False
         if not {a_shape.__class__, b_shape.__class__} in self._collidable_pairs:
             return False
+        # 先用外接圆粗筛。只要有一局可能碰撞，就保留这对实体，实际受力再逐局判断。
         if not (
             torch.linalg.vector_norm(a.state.pos - b.state.pos, dim=-1)
             <= a.shape.circumscribed_radius() + b.shape.circumscribed_radius()
@@ -2816,6 +2836,8 @@ class World(TorchVectorizedObject):
         sign = -1 if attractive else 1
 
         # softmax penetration
+        # 论文式 (2) 的碰撞分支取 sign = 1。令 z = (最小间距 − 实际间距) / k，
+        # 用 logaddexp(0, z) 稳定计算 log(1 + exp(z))，乘 k 得到平滑的穿透深度。
         k = self._contact_margin
         penetration = (
             torch.logaddexp(
@@ -2824,6 +2846,7 @@ class World(TorchVectorizedObject):
             )
             * k
         )
+        # 沿 B 指向 A 的单位向量施加斥力，force_multiplier 对应式 (2) 中的强度系数 c。
         force = (
             sign
             * force_multiplier
@@ -2831,6 +2854,7 @@ class World(TorchVectorizedObject):
             / torch.where(dist > 0, dist, 1e-8).unsqueeze(-1)
             * penetration.unsqueeze(-1)
         )
+        # 两点几乎重合时方向不可靠，置零处理。间距大于阈值时关闭斥力，小于阈值时关闭拉力。
         force = torch.where((dist < min_dist).unsqueeze(-1), 0.0, force)
         if not attractive:
             force = torch.where((dist > dist_min).unsqueeze(-1), 0.0, force)
@@ -2860,6 +2884,7 @@ class World(TorchVectorizedObject):
     # integrate physical state
     # uses semi-implicit euler with sub-stepping
     def _integrate_state(self, entity: Entity, substep: int):
+        # 式 (1) 和式 (3) 的阻尼系数按完整时间步定义，只在首个子步衰减一次速度和角速度。
         if entity.movable:
             # Compute translation
             if substep == 0:
@@ -2867,6 +2892,7 @@ class World(TorchVectorizedObject):
                     entity.state.vel = entity.state.vel * (1 - entity.drag)
                 else:
                     entity.state.vel = entity.state.vel * (1 - self._drag)
+            # 式 (1) 的半隐式欧拉法先用 F/m 更新速度，再用更新并限幅后的速度计算位移。
             accel = self.forces_dict[entity] / entity.mass
             entity.state.vel = entity.state.vel + accel * self._sub_dt
             if entity.max_speed is not None:
@@ -2901,6 +2927,7 @@ class World(TorchVectorizedObject):
                     entity.state.ang_vel = entity.state.ang_vel * (1 - entity.drag)
                 else:
                     entity.state.ang_vel = entity.state.ang_vel * (1 - self._drag)
+            # 式 (3) 用合力矩除以转动惯量得到角加速度，再用新的角速度更新朝向。
             entity.state.ang_vel = (
                 entity.state.ang_vel
                 + (self.torques_dict[entity] / entity.moment_of_inertia) * self._sub_dt

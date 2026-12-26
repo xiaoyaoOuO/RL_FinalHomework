@@ -86,11 +86,15 @@ class BaseScenario(ABC):
 
     def env_reset_world_at(self, env_index: typing.Optional[int]):
         # Do not override
+        # 先清空选中环境的物理状态，再由具体任务摆放实体、初始化奖励所需的历史量。
+        # 两步使用同一索引，传入 None 时一起重置整批环境。
         self.world.reset(env_index)
         self.reset_world_at(env_index)
 
     def env_process_action(self, agent: Agent):
         # Do not override
+        # 策略动作已由 Environment 写入，脚本动作在这里补齐。两者都先经过场景的自定义处理，
+        # 再由动力学模型把控制量转换为 World.step 能使用的力或力矩。
         if agent.action_script is not None:
             agent.action_callback(self.world)
         # Customizable action processor

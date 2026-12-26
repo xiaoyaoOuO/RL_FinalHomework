@@ -71,12 +71,15 @@ def make_env(
 
     """
 
+    # 论文图 2 的入口。以 "transport" 为例，Scenario 定义推箱任务，
+    # Environment 负责收发整批动作和观测，World 负责计算运动和碰撞。
     # load scenario from script
     if isinstance(scenario, str):
         if not scenario.endswith(".py"):
             scenario += ".py"
         scenario = scenarios.load(scenario).Scenario()
 
+    # num_envs 决定并行运行多少局，kwargs 中的 n_agents 决定每局有多少个智能体。
     env = Environment(
         scenario,
         num_envs=num_envs,
@@ -92,6 +95,7 @@ def make_env(
         **kwargs,
     )
 
+    # 默认直接收发 PyTorch 张量。选用 RLlib 等接口时，包装器负责转换数据格式。
     if wrapper is not None and isinstance(wrapper, str):
         wrapper = Wrapper[wrapper.upper()]
 

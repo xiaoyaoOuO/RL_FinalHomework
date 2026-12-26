@@ -303,6 +303,8 @@ class ScenarioUtils:
             if occupied_positions.shape[1] == 0:
                 break
 
+            # 每局分别计算候选点到已有 K 个实体的距离，结果为 [批量大小, K, 1]。
+            # 只替换距离过近的那些行，其他环境已经合格的位置保持不动。
             dist = torch.cdist(occupied_positions, pos)
             overlaps = torch.any((dist < min_dist_between_entities).squeeze(2), dim=1)
             if torch.any(overlaps, dim=0):

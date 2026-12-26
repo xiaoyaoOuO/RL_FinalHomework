@@ -27,6 +27,8 @@ def run_heuristic(
         env_kwargs = {}
 
     # Scenario specific variables
+    # 论文图 4 中的 Heuristic 是手写策略。以文末的 Transport 为例，
+    # 本例直接用几何关系决定如何推箱，整个采样过程无需更新网络参数。
     policy = heuristic(continuous_action=True)
 
     env = make_env(
@@ -47,9 +49,13 @@ def run_heuristic(
     for _ in range(n_steps):
         step += 1
         actions = [None] * len(obs)
+        # 循环遍历智能体。obs[i] 同时包含第 i 个智能体在所有环境中的观测，
+        # 因此一次 compute_action 就能为它在所有环境中选好动作。
         for i in range(len(obs)):
             actions[i] = policy.compute_action(obs[i], u_range=env.agents[i].u_range)
         obs, rews, dones, info = env.step(actions)
+        # 在第 1 维对队员求平均，再在第 0 维对环境求平均，最后沿时间累加。
+        # 这里固定运行 n_steps 步，未按 dones 分段，结果与按完整回合统计的平均回报可能不同。
         rewards = torch.stack(rews, dim=1)
         global_reward = rewards.mean(dim=1)
         mean_global_reward = global_reward.mean(dim=0)

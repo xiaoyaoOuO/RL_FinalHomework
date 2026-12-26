@@ -54,6 +54,7 @@ class VectorEnvWrapper(rllib.VectorEnv):
 
     def reset_at(self, index: Optional[int] = None) -> EnvObsType:
         assert index is not None
+        # 原生接口只重置一局但返回整批观测，包装器再抽取 RLlib 请求的那一行。
         obs = self._env.reset_at(index)
         return self._read_data(obs, env_index=index)[0]
 
@@ -61,6 +62,8 @@ class VectorEnvWrapper(rllib.VectorEnv):
         self, actions: List[EnvActionType]
     ) -> Tuple[List[EnvObsType], List[float], List[bool], List[EnvInfoDict]]:
         # saved_actions = actions
+        # RLlib 按环境组织输入，VMAS 按智能体组织输入。重排后只调用一次 step 推进所有环境，
+        # 再把结果转回按环境排列的观测、奖励和附加信息。
         actions = self._action_list_to_tensor(actions)
         obs, rews, dones, infos = TorchUtils.to_numpy(self._env.step(actions))
 
@@ -139,6 +142,7 @@ class VectorEnvWrapper(rllib.VectorEnv):
                             f"Action of agent {i} in env {j} hase wrong shape: "
                             f"expected {self._env.get_agent_action_size(self._env.agents[i])}, got {act.shape[0]}"
                         )
+                    # 第 j 局、第 i 个智能体的动作，写入第 i 个动作张量的第 j 行。
                     actions[i][j] = act
             return actions
         else:
@@ -222,6 +226,8 @@ class VectorEnvWrapper(rllib.VectorEnv):
         else:
             raise ValueError(f"Unsupported obs type {obs}")
 
+        # 每局向 RLlib 返回所有智能体奖励的均值。共享奖励的任务中，这样不会随队伍人数放大奖励。
+        # 各智能体的原始奖励仍保存在该局 info 的 rewards 字段中。
         return (
             new_obs,
             new_info if info else None,

@@ -30,6 +30,8 @@ from vmas.simulator.utils import (
 
 @contextlib.contextmanager
 def local_seed(vmas_random_state):
+    # 暂存调用方的随机状态，切换到 VMAS 的随机序列。正常退出时记录仿真进度并恢复外部状态，
+    # 这样 CPU 上场景的随机初始化不会改变策略下一次随机采样的结果。
     torch_state = torch.random.get_rng_state()
     np_state = np.random.get_state()
     py_state = random.getstate()
@@ -85,9 +87,11 @@ class Environment(TorchVectorizedObject):
 
         self.scenario = scenario
         self.num_envs = num_envs
+        # 同一个 World 管理 B = num_envs 个环境，每个实体的状态张量都有 B 行。
         TorchVectorizedObject.__init__(self, num_envs, torch.device(device))
         self.world = self.scenario.env_make_world(self.num_envs, self.device, **kwargs)
 
+        # 外部策略只为这部分智能体提供动作，带脚本的智能体由场景内部控制。
         self.agents = self.world.policy_agents
         self.n_agents = len(self.agents)
         self.max_steps = max_steps
@@ -97,6 +101,7 @@ class Environment(TorchVectorizedObject):
         self.grad_enabled = grad_enabled
         self.terminated_truncated = terminated_truncated
 
+        # 首次重置得到真实观测，下面据此推断每个智能体的观测空间，去掉最前面的批量维。
         observations = self._reset(seed=seed)
 
         # configure spaces
@@ -239,6 +244,7 @@ class Environment(TorchVectorizedObject):
         Returns observations for all agents in that environment
         """
         self._check_batch_index(index)
+        # 只重置第 index 局及其计步器。下方仍返回整批观测，其他局可接着原来的轨迹运行。
         self.scenario.env_reset_world_at(index)
         self.steps[index] = 0
 
@@ -273,6 +279,8 @@ class Environment(TorchVectorizedObject):
         if get_infos:
             infos = {} if dict_agent_names else []
 
+        # 顺序会影响结果。例如 Transport 在 reward 中更新箱子的到达标记，
+        # 之后 observation 和 done 都要读取这一步的新标记。克隆结果可避免后续原地更新改写历史数据。
         if get_rewards:
             for agent in self.agents:
                 reward = self.scenario.reward(agent).clone()
@@ -351,6 +359,8 @@ class Environment(TorchVectorizedObject):
             ...     obs, rews, dones, info = env.step(env.get_random_actions())
 
         """
+        # 先按智能体顺序对齐动作。例如 4 个智能体用连续动作并行跑 32 局 Transport，
+        # actions 长度为 4，actions[i][j] 是第 j 局中第 i 个智能体的二维控制量。
         if isinstance(actions, Dict):
             actions_dict = actions
             actions = []
@@ -390,6 +400,7 @@ class Environment(TorchVectorizedObject):
         for agent in self.world.agents:
             self.scenario.env_process_action(agent)
 
+        # 所有智能体的动作就绪后才推进物理时间，避免先行动的智能体改变其他智能体的决策依据。
         # advance world state
         self.scenario.pre_step()
         self.world.step()
@@ -397,6 +408,7 @@ class Environment(TorchVectorizedObject):
 
         self.steps += 1
 
+        # 观测和奖励按智能体返回，结束标记按环境返回。同一局的所有智能体一起结束回合。
         return self._get_from_scenario(
             get_observations=True,
             get_infos=True,
@@ -412,6 +424,8 @@ class Environment(TorchVectorizedObject):
             Either terminated, truncated (if self.terminated_truncated==True) or terminated + truncated (if self.terminated_truncated==False)
 
         """
+        # 任务结束和时间截断的含义不同。例如 Balance 的包裹落地属于前者，达到步数上限属于后者。
+        # 分开返回时，训练端可以在时间截断处用末状态的价值估计后续回报。
         terminated = self.scenario.done().clone()
 
         if self.max_steps is not None:
@@ -614,6 +628,7 @@ class Environment(TorchVectorizedObject):
 
     # set env action for a particular agent
     def _set_action(self, action, agent):
+        # 离散分支会原地重排动作编号，先拷贝以保留策略输出。默认还会断开动作到策略的梯度路径。
         action = action.clone()
         if not self.grad_enabled:
             action = action.detach()
@@ -664,6 +679,7 @@ class Environment(TorchVectorizedObject):
                 # nvec = [3,2], action 0 corresponds to the actions [0,0],
                 # action 1 corresponds to the action [0,1], action 2 corresponds
                 # to the action [1,0], action 3 corresponds to the action [1,1], etc.
+                # 例如两个方向各有 3 档，联合编号 5 用整除和取余拆成 [1, 2]。
                 flat_action = action.squeeze(-1)
                 actions = []
                 nvec = list(agent.discrete_action_nvec) + (
@@ -690,6 +706,7 @@ class Environment(TorchVectorizedObject):
                 # For odd n we want the first action to always map to u=0, so
                 # we swap 0 values with the middle value, and shift the first
                 # half of the remaining values by -1.
+                # 有 3 档时，原编号 0、1、2 最终分别对应零、负向最大值、正向最大值。
                 if n % 2 != 0:
                     stay = physical_action == 0
                     decrement = (physical_action > 0) & (physical_action <= n // 2)
@@ -704,6 +721,7 @@ class Environment(TorchVectorizedObject):
 
                 action_index += 1
 
+        # 连续和离散动作在此统一为控制量 u。场景可以调节施力幅度而保持策略的输出范围不变。
         agent.action.u *= agent.action.u_multiplier_tensor
 
         if agent.action.u_noise > 0:
@@ -718,6 +736,7 @@ class Environment(TorchVectorizedObject):
             agent.action.u += noise
         if self.world.dim_c > 0 and not agent.silent:
             if not self.continuous_actions:
+                # 通信占用独立的动作分量。离散消息转成独热向量，连续消息直接使用各通道的值。
                 comm_action = action[:, action_index:]
                 self._check_discrete_action(
                     comm_action, 0, self.world.dim_c, "communication"
