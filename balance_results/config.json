@@ -1,0 +1,16 @@
+{
+  "device": "cuda",
+  "iterations": 400,
+  "envs": 3000,
+  "steps": 20,
+  "epochs": 3,
+  "minibatch": 7500,
+  "hidden": 64,
+  "lr": 0.0007,
+  "gamma": 0.99,
+  "lam": 0.95,
+  "clip": 0.2,
+  "reward_scale": 0.05,
+  "n_agents": 4,
+  "horizon": 200
+}
